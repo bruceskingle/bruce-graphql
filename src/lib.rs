@@ -12,7 +12,16 @@ pub use traits::{
     TokenManager,
 };
 
+pub mod bruce_id;
+pub mod record;
 pub mod redact;
+
+/// serde, for the code which `bruce_graphql_builder::records` generates, so that an application using records needs
+/// no serde dependency of its own.
+pub use serde;
+/// serde_json, for the same reason as serde.
+pub use serde_json;
+
 mod request_manager;
 pub use request_manager::RequestManager;
 mod authenticated_request_manager;

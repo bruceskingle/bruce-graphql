@@ -12,8 +12,11 @@ use std::{env, fs};
 use validated_model::NameSpaceManager;
 
 mod parsed_model;
+mod records;
 mod utils;
 mod validated_model;
+
+pub use records::{records, RecordBuilder};
 
 pub const STARS: &str = "***************************************************************************************************************************************************";
 const TYPE_NAME: &str = "__typename";

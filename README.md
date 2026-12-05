@@ -164,6 +164,42 @@ The builder recognises these directives in query files. Any other directive is r
 
 A response which has null in a field treated as required fails to deserialize, and the request returns an error.
 
+# Records
+
+The builder can also generate data objects from a schema alone, with no queries, for JSON documents an application
+stores, signs and exchanges, such as bruce-db's records. This is a separate builder, `records`, whose code is separate
+from the query builder's, so neither changes the other's output:
+
+```rust
+// build.rs
+bruce_graphql_builder::records("records")
+    .with_schema("graphql/records/schema.graphql")
+    .build()?;
+```
+
+A record schema holds `type`, `enum` and `scalar` definitions only; interfaces, unions and input types are refused.
+Each `type` becomes a struct, and each scalar the Rust type given with `with_type`. Each `enum` becomes a Rust enum with
+`ALL`, `name()`, and `VALUES`, an array of `bruce_graphql::record::EnumValue`s holding each value with its name,
+description and `serialized`, the exact text it is written as in JSON, in the schema's order. Through the `RecordEnum`
+trait, code such as a user interface can offer any enum's values without knowing which enum it is. Four scalars need no
+`with_type`:
+
+| Scalar      | Rust type                          | In JSON                                                                                       |
+| ----------- | ---------------------------------- | --------------------------------------------------------------------------------------------- |
+| `Int64`     | `bruce_graphql::types::Int64`      | A decimal string, e.g. `"-12"`, so that every value survives JavaScript and RFC 8785.         |
+| `UInt64`    | `bruce_graphql::types::UInt64`     | A decimal string.                                                                             |
+| `Timestamp` | `bruce_graphql::types::Timestamp`  | RFC 3339 in UTC with nine fraction digits; outside the years 0000 to 9999, decimal seconds.   |
+| `BruceId`   | `bruce_graphql::bruce_id::BruceId` | The Canonical form; any form is read.                                                         |
+
+A record borrows its strings from the text it was read from, as `bruce_graphql::record::Str<'a>`, copying only those
+with JSON escapes, and `into_owned()` makes it independent of the text. `Parsed::parse` keeps the text beside the
+record, so that a signature or a hash can be checked over the exact bytes received. A record written out again can
+differ from those bytes, e.g. in its white space or by dropping fields the schema does not know.
+
+A nullable field which is absent is left out of the JSON, so that adding one to a schema changes nothing in the records
+written before. An enum whose every value has `@bruce_id(id: "...")` is written as the chosen value's Bruce ID, and its
+IDs are checked when the application compiles.
+
 # License
 
 Licensed under either of

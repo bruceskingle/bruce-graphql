@@ -80,6 +80,10 @@ mod create_info {{
         .with_query("../../bruce-smart-home/graphql/octopus/meter.graphql", "meter")
         .build()?;
 
+    bruce_graphql_builder::records("records")
+        .with_schema("graphql/records/schema.graphql")
+        .build()?;
+
     // bruce_graphql_builder::builder("octopus")
     //     .with_type("Date", "bruce_graphql::types::Date")
     //     .with_type("DateTime", "bruce_graphql::types::DateTime")

@@ -1,3 +1,5 @@
 /target
 bruce-graphql-builder-test/src/bin/test_octopus.rs
 bruce-graphql-builder-test/graphql/octopus
+# Claude Code project locks
+.claude-lock.json
