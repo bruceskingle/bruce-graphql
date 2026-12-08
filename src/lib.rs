@@ -14,6 +14,7 @@ pub use traits::{
 
 pub mod bruce_id;
 pub mod record;
+pub mod store;
 pub mod redact;
 
 /// serde, for the code which `bruce_graphql_builder::records` generates, so that an application using records needs

@@ -3,6 +3,16 @@ Gives an enum value its Bruce ID: the enum is then written in JSON as the chosen
 """
 directive @bruce_id(id: String!) on ENUM_VALUE
 
+"""
+Makes a field a link to another record, holding the value of the named field of the record it links to, its key.
+"""
+directive @bruce_link(key: String!) on FIELD_DEFINITION
+
+"""
+Makes a field one of its record type's keys, which a store finds the record by, and links name.
+"""
+directive @bruce_key on FIELD_DEFINITION
+
 scalar BruceId
 scalar Int64
 scalar UInt64
@@ -39,7 +49,10 @@ type Principal {
   type: String!
   aliases: [String!]
   address: Address
-  sponsor: Principal
+  "Who sponsored this Principal: a link, holding the sponsor's objectId."
+  sponsor: PrincipalRecord @bruce_link(key: "objectId")
+  "Those who may act for this Principal."
+  delegates: [PrincipalRecord!] @bruce_link(key: "objectId")
 }
 
 type Address {
@@ -48,9 +61,39 @@ type Address {
 }
 
 """
-A record with no strings, which so needs no lifetime.
+A record with no strings.
 """
 type Reading {
   at: Timestamp!
   watts: Float!
+  "The record of whatever took the reading, of any type."
+  recordedBy: Record @bruce_link(key: "objectId")
+}
+
+"""
+The fields every stored record carries, around its payload.
+"""
+interface Record {
+  "The object the record is a version of."
+  objectId: BruceId! @bruce_key
+  "This version."
+  versionId: BruceId!
+  "Who wrote this version, when known."
+  author: BruceId
+}
+
+"A Principal, stored."
+type PrincipalRecord implements Record {
+  objectId: BruceId! @bruce_key
+  versionId: BruceId!
+  author: BruceId
+  payload: Principal!
+}
+
+"A Reading, stored."
+type ReadingRecord implements Record {
+  objectId: BruceId! @bruce_key
+  versionId: BruceId!
+  author: BruceId
+  payload: Reading!
 }

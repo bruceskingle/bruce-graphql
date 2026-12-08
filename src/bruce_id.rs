@@ -591,6 +591,14 @@ impl FromStr for BruceId {
     }
 }
 
+/// Checks a Bruce ID written in any form, giving its Canonical form, which is how it is written in JSON; for
+/// `Builder::with_literal`, so that an enum's values can be Bruce IDs, e.g. `OWNERS_ABSOLUTE @bruce_id(id: "Z-000-000-001")`.
+pub fn canonical_literal(text: &str) -> Result<String, String> {
+    BruceId::parse_str(text)
+        .map(|id| id.canonical())
+        .map_err(|error| format!("{:?} is not a Bruce ID: {}", text, error))
+}
+
 impl Serialize for BruceId {
     /// Serializes the Canonical form, so that an ID has one spelling in every record.
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -902,5 +910,17 @@ mod tests {
             id
         );
         assert!(serde_json::from_str::<BruceId>("\"Z-J70-000-05O\"").is_err());
+    }
+
+    #[test]
+    fn a_literal_in_any_form_gives_its_canonical_form() {
+        let canonical = "00000000000000000Z000000001";
+        assert_eq!(canonical_literal("Z-000-000-001").unwrap(), canonical);
+        assert_eq!(canonical_literal("z000000001").unwrap(), canonical);
+        assert_eq!(canonical_literal(canonical).unwrap(), canonical);
+        let base64 = BruceId::from_literal(canonical).base64();
+        assert_eq!(canonical_literal(&base64).unwrap(), canonical);
+        let error = canonical_literal("Z-000-000-00!").unwrap_err();
+        assert!(error.starts_with("\"Z-000-000-00!\" is not a Bruce ID: "), "{error}");
     }
 }

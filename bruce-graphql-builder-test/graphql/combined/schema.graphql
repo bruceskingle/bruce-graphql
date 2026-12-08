@@ -1,0 +1,11 @@
+"""
+A schema used for both a query and records, to test that one builder generates both.
+"""
+type Query {
+  note: Note
+}
+
+type Note {
+  title: String!
+  words: Int
+}

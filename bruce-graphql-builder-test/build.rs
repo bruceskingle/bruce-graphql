@@ -80,8 +80,22 @@ mod create_info {{
         .with_query("../../bruce-smart-home/graphql/octopus/meter.graphql", "meter")
         .build()?;
 
-    bruce_graphql_builder::records("records")
+    bruce_graphql_builder::builder("combined")
+        .with_schema("graphql/combined/schema.graphql")
+        .with_query("graphql/combined/note.graphql", "note")
+        .with_records("records")
+        .build()?;
+
+    bruce_graphql_builder::builder("data")
         .with_schema("graphql/records/schema.graphql")
+        .with_type("BruceId", "bruce_graphql::bruce_id::BruceId")
+        .with_literal(
+            "bruce_id",
+            "id",
+            "bruce_graphql::bruce_id::BruceId",
+            bruce_graphql::bruce_id::canonical_literal,
+        )
+        .with_records("records")
         .build()?;
 
     // bruce_graphql_builder::builder("octopus")
