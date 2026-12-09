@@ -26,8 +26,6 @@ use std::thread::{self, Thread};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
-use crate::record::Loaded;
-
 /// What a [`Store`]'s methods return: a future which can be sent between threads, so that an `Arc<dyn Store>` can be
 /// held anywhere, with no particular async runtime.
 pub type StoreFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, StoreError>> + Send + 'a>>;
@@ -146,7 +144,7 @@ impl Store for MemoryStore {
 
 /// A record type, or interface, which can be stored: one which some link in the schema links to, which gives it a key.
 /// Generated code implements it.
-pub trait Storable: Serialize + DeserializeOwned + Send + Sync + 'static {
+pub trait Storable: Serialize + DeserializeOwned + Clone + Send + Sync + 'static {
     /// The record stored: for a record type, an `Arc` of its `StoredFoo`; for an interface, an enum of those.
     type Stored: Clone + Send + Sync + 'static;
 
@@ -154,7 +152,7 @@ pub trait Storable: Serialize + DeserializeOwned + Send + Sync + 'static {
     fn keys(&self) -> Result<Vec<Key>, StoreError>;
 
     /// The record read from a store, with the store.
-    fn wrap(loaded: Loaded<Self>, store: Arc<CachedStore>) -> Self::Stored;
+    fn wrap(record: Self, store: Arc<CachedStore>) -> Self::Stored;
 
     /// What the cache holds for the stored record.
     fn cache_entry(stored: &Self::Stored) -> Arc<dyn Any + Send + Sync>;
@@ -208,15 +206,15 @@ impl CachedStore {
             .get(&key)
             .await?
             .ok_or_else(|| StoreError::NotFound(key.clone()))?;
-        let loaded = Loaded::<T>::parse(text).map_err(|error| StoreError::Read {
+        let record: T = serde_json::from_str(&text).map_err(|error| StoreError::Read {
             key: key.clone(),
             error,
         })?;
-        let keys = loaded.keys()?;
+        let keys = record.keys()?;
         if !keys.contains(&key) {
             return Err(StoreError::WrongRecord(key));
         }
-        let stored = T::wrap(loaded, self.clone());
+        let stored = T::wrap(record, self.clone());
         self.remember(&keys, T::cache_entry(&stored));
         Ok(stored)
     }
@@ -227,16 +225,12 @@ impl CachedStore {
         T::from_cache(entry)
     }
 
-    /// Writes a record to the store, and gives it back stored, read from the text written so that its strings share it.
+    /// Writes a record to the store, and gives it back stored.
     pub async fn save<T: Storable>(self: &Arc<Self>, record: &T) -> Result<T::Stored, StoreError> {
         let text: Arc<str> = serde_json::to_string(record).map_err(StoreError::Write)?.into();
         let keys = record.keys()?;
-        self.store.put(&keys, text.clone()).await?;
-        let loaded = Loaded::<T>::parse(text).map_err(|error| StoreError::Read {
-            key: keys[0].clone(),
-            error,
-        })?;
-        let stored = T::wrap(loaded, self.clone());
+        self.store.put(&keys, text).await?;
+        let stored = T::wrap(record.clone(), self.clone());
         self.remember(&keys, T::cache_entry(&stored));
         Ok(stored)
     }
@@ -262,11 +256,12 @@ impl fmt::Debug for CachedStore {
     }
 }
 
-/// What a generated `StoredFoo` holds: a whole record read from a store, or a part of one, which it borrows.
+/// What a generated `StoredFoo` holds: a whole record read from or written to a store, or a part of one, which it
+/// borrows.
 #[derive(Debug)]
 pub enum Held<'a, T> {
-    /// A record read from a store, with its text.
-    Loaded(Loaded<T>),
+    /// A whole record.
+    Whole(T),
     /// A part of a stored record.
     Part(&'a T),
 }
@@ -275,16 +270,8 @@ impl<T> Held<'_, T> {
     /// The record, or part.
     pub fn get(&self) -> &T {
         match self {
-            Held::Loaded(loaded) => loaded.value(),
+            Held::Whole(record) => record,
             Held::Part(part) => part,
-        }
-    }
-
-    /// The text a whole record was read from, or `None` for a part.
-    pub fn source(&self) -> Option<&str> {
-        match self {
-            Held::Loaded(loaded) => Some(loaded.source()),
-            Held::Part(_) => None,
         }
     }
 }

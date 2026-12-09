@@ -754,7 +754,10 @@ mod tests {
     fn display_shows_the_short_form_of_type_0_and_the_canonical_form_of_others() {
         assert_eq!(BruceId::Base(VECTOR_BASE).to_string(), "Z-J70-000-058");
         assert_eq!(BruceId::Base(BaseId::NULL).to_string(), "0");
-        let seconds = BruceId::Seconds { base: VECTOR_BASE, seconds: 1796303885 };
+        let seconds = BruceId::Seconds {
+            base: VECTOR_BASE,
+            seconds: 1796303885,
+        };
         assert_eq!(seconds.to_string(), "20000000000000000ZJ700000588000001NJ2V0D");
     }
 

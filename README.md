@@ -197,11 +197,11 @@ trait, code such as a user interface can offer any enum's values without knowing
 
 Any other scalar is mapped with `with_type`, e.g. `.with_type("BruceId", "bruce_graphql::bruce_id::BruceId")`.
 
-`Loaded::parse` reads a record and keeps the text it was read from, shared through an `Arc`. The record's strings,
-`bruce_graphql::record::Str`, are ranges of that text rather than copies, except those with JSON escapes. Records have
-no lifetimes, so they can be cached, shared between threads and kept as long as they are needed. The text is kept so
-that a signature or a hash can be checked over the exact bytes received: a record written out again can differ from
-them, e.g. in its white space or by dropping fields the schema does not know.
+A record is read with `serde_json::from_str` and written with `serde_json::to_string`; its strings are `String`s, and
+it has no lifetimes, so it can be cached, shared between threads and kept as long as it is needed. A record written out
+again can differ from the text it was read from, in its white space, its field order and by leaving out fields the
+schema does not know, so a text which is signed or hashed is carried as a string value of its envelope and checked over
+those bytes, never over a record written again; bruce-db's records are shaped so (its records.md Section 3.1).
 
 A nullable field which is absent is left out of the JSON, so that adding one to a schema changes nothing in the records
 written before.
@@ -350,9 +350,8 @@ the interface, so that a link to the interface finds any of its types. `bruce_gr
 - `block_on`, to run a store's future on a thread with no async runtime.
 
 `record.store(&store).await?` writes a record and gives it back stored, an `Arc<StoredPrincipalRecord>`, which
-dereferences to the record and holds the text it was read from (`StoredPrincipalRecord::source(&stored)`). A stored
-record's methods named after its links follow them, from the cache while anything holds the record linked to, or read
-from the store; its parts are given stored too, to follow their links:
+dereferences to the record. A stored record's methods named after its links follow them, from the cache while anything
+holds the record linked to, or read from the store; its parts are given stored too, to follow their links:
 
 ```rust
 let stored = record.store(&store).await?;

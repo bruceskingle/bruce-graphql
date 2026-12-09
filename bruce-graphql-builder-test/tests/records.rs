@@ -4,12 +4,12 @@
 include!(concat!(env!("OUT_DIR"), "/data.rs"));
 
 use bruce_graphql::bruce_id::BruceId;
-use bruce_graphql::record::{EnumValue, Loaded, RecordEnum, Str};
+use bruce_graphql::record::{EnumValue, RecordEnum};
 use bruce_graphql::store::{block_on, CachedStore, Key, MemoryStore, StoreError};
 use bruce_graphql::types::{Int64, Timestamp};
 use data::records::{
     Address, Colour, Policy, Principal, PrincipalBuilder, PrincipalRecord, Reading, ReadingRecord, Record,
-    StoredPrincipal, StoredPrincipalRecord, StoredRecord,
+    StoredPrincipal, StoredRecord,
 };
 use std::sync::Arc;
 
@@ -29,12 +29,10 @@ const RECEIVED: &str = r#"{
 }"#;
 
 #[test]
-fn a_record_is_read_sharing_its_source_which_is_kept() {
-    let parsed = Loaded::<Principal>::parse(RECEIVED).unwrap();
-    assert_eq!(parsed.source(), RECEIVED);
+fn a_record_is_read_as_another_system_sent_it() {
+    let parsed: Principal = serde_json::from_str(RECEIVED).unwrap();
     assert_eq!(*parsed.id(), BruceId::from_literal("Z-J70-000-058"));
     assert_eq!(parsed.name(), "Ada");
-    assert!(parsed.name().is_shared());
     assert_eq!(parsed.nickname(), None);
     assert_eq!(
         *parsed.created(),
@@ -45,14 +43,13 @@ fn a_record_is_read_sharing_its_source_which_is_kept() {
     assert_eq!(parsed.colour(), Some(&Colour::Green));
     assert_eq!(parsed.r#type(), "person");
     let aliases = parsed.aliases().unwrap();
-    assert!(aliases[0].is_shared());
-    assert!(!aliases[1].is_shared(), "a string with escapes is copied");
+    assert_eq!(aliases[1], "Ada \"the\" Countess");
     assert_eq!(parsed.address().unwrap().lines()[0], "1 High Street");
 }
 
 #[test]
 fn a_record_is_written_with_canonical_ids_and_without_absent_fields() {
-    let principal = Loaded::<Principal>::parse(RECEIVED).unwrap().into_value();
+    let principal: Principal = serde_json::from_str(RECEIVED).unwrap();
     let written = serde_json::to_string(&principal).unwrap();
     assert!(
         written.starts_with(r#"{"id":"00000000000000000ZJ70000058","name":"Ada","created":"#),
@@ -61,20 +58,16 @@ fn a_record_is_written_with_canonical_ids_and_without_absent_fields() {
     assert!(written.contains(r#""policies":["00000000000000000Z000000002","00000000000000000Z000000001"]"#));
     assert!(!written.contains("nickname"), "{written}");
     assert!(!written.contains("addedInAFutureVersion"), "{written}");
-    // The record written again differs from what was received, which is why the source is kept.
+    // The record written again differs from what was received, which is why a text which is signed or hashed is
+    // carried as a string value and checked over those bytes, never over the record written again.
     assert_ne!(written, RECEIVED);
-    let again = Loaded::<Principal>::parse(written.as_str()).unwrap().into_value();
+    let again: Principal = serde_json::from_str(&written).unwrap();
     assert_eq!(again, principal);
 }
 
 #[test]
-fn a_record_outlives_the_text_it_was_read_from_and_can_be_shared_between_threads() {
-    let principal: Principal = {
-        let text = RECEIVED.to_string();
-        Loaded::<Principal>::parse(text).unwrap().into_value()
-    };
-    // The record's strings still refer to the text, which they keep alive between them.
-    assert!(principal.name().is_shared());
+fn a_record_can_be_shared_between_threads() {
+    let principal: Principal = serde_json::from_str(RECEIVED).unwrap();
     let shared = std::sync::Arc::new(principal);
     let other = std::sync::Arc::clone(&shared);
     let name = std::thread::spawn(move || other.name().to_string()).join().unwrap();
@@ -93,8 +86,6 @@ fn a_record_can_be_made_in_code() {
         serde_json::to_string(&reading).unwrap(),
         r#"{"at":"1970-01-01T00:00:00.000000000Z","watts":1.5}"#
     );
-    let name: Str = "Grace".into();
-    assert_eq!(name.as_str(), "Grace");
 }
 
 #[test]
@@ -177,9 +168,9 @@ fn any_enum_can_be_offered_through_record_enum() {
 
 #[test]
 fn missing_required_fields_and_bad_values_are_refused() {
-    assert!(Loaded::<Principal>::parse(r#"{"name":"Ada"}"#).is_err());
+    assert!(serde_json::from_str::<Principal>(r#"{"name":"Ada"}"#).is_err());
     let bad_balance = RECEIVED.replace(r#""-9223372036854775808""#, "12");
-    assert!(Loaded::<Principal>::parse(bad_balance).is_err());
+    assert!(serde_json::from_str::<Principal>(&bad_balance).is_err());
 }
 
 /// A stored Principal, with its typename first.
@@ -187,18 +178,17 @@ const STORED: &str = r#"{"__typename":"PrincipalRecord","objectId":"000000000000
 
 #[test]
 fn a_type_which_implements_an_interface_is_written_with_its_typename_first_and_read_back() {
-    let record = Loaded::<PrincipalRecord>::parse(STORED).unwrap();
+    let record: PrincipalRecord = serde_json::from_str(STORED).unwrap();
     assert_eq!(*record.object_id(), BruceId::from_literal("Z-J70-000-058"));
     assert_eq!(record.author(), None);
     assert_eq!(record.payload().name(), "Ada");
-    assert!(record.payload().name().is_shared());
     // Written out again it is the same text, the absent author left out.
-    assert_eq!(serde_json::to_string(record.value()).unwrap(), STORED);
+    assert_eq!(serde_json::to_string(&record).unwrap(), STORED);
 }
 
 #[test]
 fn reading_a_type_which_implements_an_interface_checks_its_typename() {
-    let error = Loaded::<ReadingRecord>::parse(STORED).unwrap_err();
+    let error = serde_json::from_str::<ReadingRecord>(STORED).unwrap_err();
     assert!(
         error
             .to_string()
@@ -206,22 +196,21 @@ fn reading_a_type_which_implements_an_interface_checks_its_typename() {
         "{error:#}"
     );
     let untyped = STORED.replace(r#""__typename":"PrincipalRecord","#, "");
-    let error = Loaded::<PrincipalRecord>::parse(untyped).unwrap_err();
+    let error = serde_json::from_str::<PrincipalRecord>(&untyped).unwrap_err();
     assert!(error.to_string().contains("missing field `__typename`"), "{error:#}");
 }
 
 #[test]
 fn an_interface_reads_whichever_type_its_typename_names() {
-    let any = Loaded::<Record>::parse(STORED).unwrap();
+    let any: Record = serde_json::from_str(STORED).unwrap();
     assert_eq!(any.typename(), "PrincipalRecord");
     assert_eq!(any.object_id(), &BruceId::from_literal("Z-J70-000-058"));
     assert_eq!(any.author(), None);
-    let Record::PrincipalRecord(principal) = any.value() else {
-        panic!("not a PrincipalRecord: {:?}", any.value());
+    let Record::PrincipalRecord(principal) = &any else {
+        panic!("not a PrincipalRecord: {any:?}");
     };
-    // Serde reads the typename first and holds the rest meanwhile; the strings still refer to the source.
-    assert!(principal.payload().name().is_shared());
-    assert_eq!(serde_json::to_string(any.value()).unwrap(), STORED);
+    assert_eq!(principal.payload().name(), "Ada");
+    assert_eq!(serde_json::to_string(&any).unwrap(), STORED);
 
     let reading = ReadingRecord::builder()
         .with_object_id(BruceId::from_literal("Z-J70-000-060"))
@@ -312,7 +301,7 @@ fn a_record_is_changed_through_a_builder_which_holds_its_parts_as_builders() {
     let second = builder.build().unwrap();
     assert_eq!(*second.version_id(), id(3));
     assert_eq!(second.payload().name(), "Ada Lovelace");
-    assert_eq!(second.payload().aliases(), Some(&[Str::from("Countess")][..]));
+    assert_eq!(second.payload().aliases(), Some(&[String::from("Countess")][..]));
     assert_eq!(second.payload().address().unwrap().lines()[0], "1 High Street");
     assert_eq!(
         first.payload().name(),
@@ -345,10 +334,6 @@ fn links_are_followed_through_the_store_and_its_cache() {
         .await
         .unwrap();
         assert_eq!(grace.payload().sponsor_key(), Some(&id(1)));
-        assert_eq!(
-            StoredPrincipalRecord::source(&ada),
-            Some(serde_json::to_string(&**ada).unwrap().as_str())
-        );
 
         // While the record is held, following a link gives the same one.
         let sponsor = grace.payload().sponsor().await.unwrap().unwrap();
@@ -363,7 +348,6 @@ fn links_are_followed_through_the_store_and_its_cache() {
         assert!(grace.payload().sponsor_cached().is_none());
         let again = grace.payload().sponsor().await.unwrap().unwrap();
         assert_eq!(again.payload().name(), "Ada");
-        assert!(again.payload().name().is_shared(), "its strings share the text read");
 
         // A new version replaces the old one under its keys.
         let newer = again.to_builder().with_version_id(id(5)).build().unwrap();

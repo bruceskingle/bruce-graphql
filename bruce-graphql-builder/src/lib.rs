@@ -16,7 +16,6 @@ mod records;
 mod utils;
 mod validated_model;
 
-
 pub const STARS: &str = "***************************************************************************************************************************************************";
 const TYPE_NAME: &str = "__typename";
 
@@ -634,7 +633,13 @@ impl Builder {
 
             // The records' types, written within the model's module, after any queries'.
             let records = self.records_module_name.as_ref().map(|module_name| {
-                records::generate(&schema_string, schema_file_name, &self.types, &self.literals, module_name)
+                records::generate(
+                    &schema_string,
+                    schema_file_name,
+                    &self.types,
+                    &self.literals,
+                    module_name,
+                )
             });
 
             // A schema used only for records is checked by the records generator alone, which allows what records
