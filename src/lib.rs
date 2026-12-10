@@ -12,7 +12,9 @@ pub use traits::{
     TokenManager,
 };
 
-pub mod bruce_id;
+/// Bruce IDs, from the bruce-id crate, re-exported so that generated record types and the applications using them
+/// name `bruce_graphql::bruce_id::BruceId` and need no dependency of their own.
+pub use bruce_id;
 pub mod record;
 pub mod redact;
 pub mod store;

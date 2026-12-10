@@ -3,3 +3,5 @@ bruce-graphql-builder-test/src/bin/test_octopus.rs
 bruce-graphql-builder-test/graphql/octopus
 # Claude Code project locks
 .claude-lock.json
+# Each developer's own links to libraries' checkouts, see bruce-method-release's link.
+.cargo/config.toml
