@@ -91,6 +91,8 @@ dependencies = [
 [[package]]
 name = "bruce-id"
 version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c264a39b4e7fbb6d094bd6ebe520a320f3a1b7fce6857081375b355b0ec5e8aa"
 dependencies = [
  "serde",
 ]
