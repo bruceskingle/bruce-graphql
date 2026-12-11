@@ -13,6 +13,12 @@ Makes a field one of its record type's keys, which a store finds the record by, 
 """
 directive @bruce_key on FIELD_DEFINITION
 
+"""
+Lets an interface hold a record of a type the schema does not define, read as the type `variant` names, with its
+typename and its JSON in the fields `typename` and `json` name.
+"""
+directive @bruce_allow_unknown_variants(variant: String!, typename: String!, json: String!) on INTERFACE
+
 scalar BruceId
 scalar Int64
 scalar UInt64
@@ -96,4 +102,26 @@ type ReadingRecord implements Record {
   versionId: BruceId!
   author: BruceId
   payload: Reading!
+}
+
+"""
+A Domain's use of a Policy. Anyone may publish a Policy, with a Binding type of their own, so the interface allows
+unknown variants.
+"""
+interface Binding @bruce_allow_unknown_variants(variant: "UnknownBinding", typename: "type_name", json: "source") {
+  id: BruceId!
+  policy: BruceId!
+  "A Node which does not know the Policy must refuse to serve the Domain."
+  critical: Boolean!
+  changeRequires: BruceId
+}
+
+"The Discretion Policy's Binding: a decision is made because one of the deciders said so."
+type DiscretionBinding implements Binding {
+  id: BruceId!
+  policy: BruceId!
+  critical: Boolean!
+  changeRequires: BruceId
+  deciders: [BruceId!]!
+  decision: String!
 }

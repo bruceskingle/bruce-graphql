@@ -14,7 +14,10 @@
 //! Each `interface` becomes a Rust enum with a variant for each type which implements it, told apart in JSON by
 //! `__typename`, as GraphQL tells them apart. A type which implements an interface writes its `__typename` first and
 //! checks it when read, so that a record of another type is refused as such. As GraphQL requires, the type lists
-//! every field of the interface, with the same types; a type implements at most one interface.
+//! every field of the interface, with the same types; a type implements at most one interface. An interface marked
+//! `@bruce_allow_unknown_variants(variant: "...", typename: "...", json: "...")` reads a record of a type the schema
+//! does not define as the type `variant` names, holding its typename, the interface's fields and its JSON in fields
+//! the developer names too, rather than refusing it.
 //!
 //! A field marked `@bruce_key`, e.g. `objectId: BruceId! @bruce_key`, is one of its type's keys, which a store finds the
 //! record by; a type with a key can be stored. A field with `@bruce_link(key: "objectId")` links to another record
@@ -67,6 +70,23 @@ const LINK_DIRECTIVE: &str = "bruce_link";
 /// The directive which makes a field one of its record type's keys, e.g. `objectId: BruceId! @bruce_key`: a store
 /// finds the record by it, and links name it. A type with a key can be stored.
 const KEY_DIRECTIVE: &str = "bruce_key";
+
+/// The directive which lets an interface hold records of types its schema does not define, e.g. `interface Binding
+/// @bruce_allow_unknown_variants(variant: "UnknownBinding", typename: "type_name", json: "source")`: such a record is
+/// read as the type `variant` names, its typename and its JSON in the fields `typename` and `json` name, rather than
+/// refused. Every name is the developer's; the generator makes none up.
+const OPEN_DIRECTIVE: &str = "bruce_allow_unknown_variants";
+
+/// The arguments of `@bruce_allow_unknown_variants`, each naming something the generator would otherwise have to.
+const OPEN_ARGUMENTS: [&str; 3] = ["variant", "typename", "json"];
+
+/// The names an interface's `@bruce_allow_unknown_variants` gives: the type, and variant, for records of types the
+/// schema does not define, and that type's fields for the record's typename and for its JSON.
+struct OpenNames<'i> {
+    variant: &'i str,
+    typename: &'i str,
+    json: &'i str,
+}
 
 /// The JSON field which names the type of a record which implements an interface, as GraphQL names it.
 const TYPENAME_FIELD: &str = "__typename";
@@ -507,8 +527,15 @@ impl<'d> Model<'d> {
                     ),
                 ));
             }
-            check_directives(errors, at, &interface.position, &interface.directives, &[]);
+            check_directives(
+                errors,
+                at,
+                &interface.position,
+                &interface.directives,
+                &[OPEN_DIRECTIVE],
+            );
             self.check_fields(errors, at, &interface.name, &interface.fields);
+            self.check_open(errors, at, interface);
             for field in &interface.fields {
                 if field_name(&field.name) == "typename" {
                     errors.push(at(
@@ -526,6 +553,104 @@ impl<'d> Model<'d> {
                     format!("no type implements {}", interface.name),
                 ));
             }
+        }
+    }
+
+    /// Checks an interface's `@bruce_allow_unknown_variants`: its `variant` is a Rust type name not used by anything
+    /// in the schema; its `typename` and `json` are Rust field names, different from each other and from the
+    /// interface's fields; and the interface cannot be stored, since a record of an unknown type has no keys the store
+    /// knows.
+    fn check_open(
+        &self,
+        errors: &mut Vec<String>,
+        at: &dyn Fn(&Pos, String) -> String,
+        interface: &InterfaceType<'_, String>,
+    ) {
+        let Some(directive) = interface.directives.iter().find(|d| d.name == OPEN_DIRECTIVE) else {
+            return;
+        };
+        let Some(names) = open_names(interface) else {
+            errors.push(at(
+                &directive.position,
+                format!(
+                    "@{} takes three arguments, {}, each a string naming what it holds",
+                    OPEN_DIRECTIVE,
+                    OPEN_ARGUMENTS.join(", ")
+                ),
+            ));
+            return;
+        };
+        let mut characters = names.variant.chars();
+        let is_type_name =
+            characters.next().is_some_and(|c| c.is_ascii_uppercase()) && characters.all(|c| c.is_ascii_alphanumeric());
+        if !is_type_name {
+            errors.push(at(
+                &directive.position,
+                format!(
+                    "{}'s variant {:?} is not a Rust type name, a capital then letters and digits",
+                    interface.name, names.variant
+                ),
+            ));
+        }
+        if self
+            .kinds
+            .keys()
+            .any(|name| name == names.variant || to_pascal_case(name) == names.variant)
+        {
+            errors.push(at(
+                &directive.position,
+                format!(
+                    "{}'s variant {} is a name the schema already uses",
+                    interface.name, names.variant
+                ),
+            ));
+        }
+        for (argument, field) in [("typename", names.typename), ("json", names.json)] {
+            let mut characters = field.chars();
+            let is_field_name = characters.next().is_some_and(|c| c.is_ascii_lowercase())
+                && characters.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+                && !KEYWORDS.contains(&field);
+            if !is_field_name {
+                errors.push(at(
+                    &directive.position,
+                    format!(
+                        "{}'s {} {:?} is not a Rust field name, lower case letters, digits and _, and not a keyword",
+                        interface.name, argument, field
+                    ),
+                ));
+            }
+            if interface
+                .fields
+                .iter()
+                .any(|f| field_name(&f.name) == field || self.getter(f, "self").0 == field)
+            {
+                errors.push(at(
+                    &directive.position,
+                    format!(
+                        "{}'s {} {} is the name of one of its fields",
+                        interface.name, argument, field
+                    ),
+                ));
+            }
+        }
+        if names.typename == names.json {
+            errors.push(at(
+                &directive.position,
+                format!(
+                    "{}'s typename and json are both {}, which must differ",
+                    interface.name, names.json
+                ),
+            ));
+        }
+        if self.interface_storable(interface) {
+            errors.push(at(
+                &directive.position,
+                format!(
+                    "{} allows unknown variants and can be stored, which records do not support: a record of an unknown \
+                     type has no keys",
+                    interface.name
+                ),
+            ));
         }
     }
 
@@ -1065,14 +1190,32 @@ impl<'d> Model<'d> {
 
     /// Writes an interface: an enum with a variant for each record type which implements it, told apart in JSON by
     /// `__typename`, with a method for each of the interface's fields.
+    ///
+    /// An interface with `@bruce_allow_unknown_variants` has one more variant, of the type its `variant` names, for a
+    /// record whose `__typename` the schema does not define: it holds that typename, the interface's fields and the
+    /// record's JSON, in fields the directive names too, and is written back as that JSON, so that a record of another
+    /// publisher's type keeps every field, though not necessarily their order.
     fn generate_interface(&self, out: &mut String, interface: &InterfaceType<'_, String>) -> std::fmt::Result {
         const SERDE: &str = "bruce_graphql::serde";
+        const JSON: &str = "bruce_graphql::serde_json";
         let name = to_pascal_case(&interface.name);
+        let open = open_names(interface);
+        let unknown = open.as_ref().map(|names| names.variant);
         let implementors: Vec<(String, &str)> = self
             .implementors(&interface.name)
             .into_iter()
             .map(|object| (to_pascal_case(&object.name), object.name.as_str()))
             .collect();
+        // Every variant's Rust name: the implementors', then the unknown type's.
+        let variants: Vec<&str> = implementors
+            .iter()
+            .map(|(rust, _)| rust.as_str())
+            .chain(unknown)
+            .collect();
+
+        if let Some(names) = &open {
+            self.generate_unknown(out, interface, names)?;
+        }
 
         let default_doc = format!("The `{}` interface of {}.", interface.name, self.file_name);
         write_doc(out, "", interface.description.as_deref().unwrap_or(&default_doc), None)?;
@@ -1082,6 +1225,13 @@ impl<'d> Model<'d> {
             "/// One of the types which implement it, told apart in JSON by its `{}`.",
             TYPENAME_FIELD
         )?;
+        if let Some(unknown) = unknown {
+            writeln!(
+                out,
+                "/// It is open: a record of a type the schema does not define is read as an [`{}`].",
+                unknown
+            )?;
+        }
         writeln!(out, "#[derive(Clone, Debug, PartialEq)]")?;
         writeln!(out, "pub enum {} {{", name)?;
         for (rust, schema) in &implementors {
@@ -1091,6 +1241,14 @@ impl<'d> Model<'d> {
                 rust, TYPENAME_FIELD, schema
             )?;
             writeln!(out, "    {}({}),", rust, rust)?;
+        }
+        if let Some(unknown) = unknown {
+            writeln!(
+                out,
+                "    /// An [`{}`], a record whose `{}` the schema does not define.",
+                unknown, TYPENAME_FIELD
+            )?;
+            writeln!(out, "    {}({}),", unknown, unknown)?;
         }
         writeln!(out, "}}\n")?;
 
@@ -1110,10 +1268,19 @@ impl<'d> Model<'d> {
         }
         writeln!(out, "    ];\n")?;
         writeln!(out, "    /// This record's `{}`, the name of its type.", TYPENAME_FIELD)?;
-        writeln!(out, "    pub fn typename(&self) -> &'static str {{")?;
+        // A closed interface's typenames are the schema's; an open one's may come from the record.
+        let lifetime = if unknown.is_some() { "" } else { "'static " };
+        writeln!(out, "    pub fn typename(&self) -> &{}str {{", lifetime)?;
         writeln!(out, "        match self {{")?;
         for (rust, schema) in &implementors {
             writeln!(out, "            Self::{}(_) => \"{}\",", rust, schema)?;
+        }
+        if let Some(names) = &open {
+            writeln!(
+                out,
+                "            Self::{}(record) => &record.{},",
+                names.variant, names.typename
+            )?;
         }
         writeln!(out, "        }}")?;
         writeln!(out, "    }}")?;
@@ -1129,27 +1296,27 @@ impl<'d> Model<'d> {
             let (getter, returns, borrow) = self.getter(field, "record");
             writeln!(out, "    pub fn {}(&self) -> {} {{", getter, returns)?;
             writeln!(out, "        match self {{")?;
-            for (rust, _) in &implementors {
-                writeln!(out, "            Self::{}(record) => {},", rust, borrow)?;
+            for variant in &variants {
+                writeln!(out, "            Self::{}(record) => {},", variant, borrow)?;
             }
             writeln!(out, "        }}")?;
             writeln!(out, "    }}")?;
         }
         writeln!(out, "}}\n")?;
 
-        for (rust, _) in &implementors {
-            writeln!(out, "impl From<{}> for {} {{", rust, name)?;
-            writeln!(out, "    fn from(record: {}) -> Self {{", rust)?;
-            writeln!(out, "        Self::{}(record)", rust)?;
+        for variant in &variants {
+            writeln!(out, "impl From<{}> for {} {{", variant, name)?;
+            writeln!(out, "    fn from(record: {}) -> Self {{", variant)?;
+            writeln!(out, "        Self::{}(record)", variant)?;
             writeln!(out, "    }}")?;
             writeln!(out, "}}\n")?;
-            writeln!(out, "impl TryFrom<{}> for {} {{", name, rust)?;
+            writeln!(out, "impl TryFrom<{}> for {} {{", name, variant)?;
             writeln!(out, "    /// The record, given back, when it is of another type.")?;
             writeln!(out, "    type Error = {};\n", name)?;
             writeln!(out, "    fn try_from(record: {}) -> Result<Self, {}> {{", name, name)?;
             writeln!(out, "        match record {{")?;
-            writeln!(out, "            {}::{}(record) => Ok(record),", name, rust)?;
-            if implementors.len() > 1 {
+            writeln!(out, "            {}::{}(record) => Ok(record),", name, variant)?;
+            if variants.len() > 1 {
                 writeln!(out, "            other => Err(other),")?;
             }
             writeln!(out, "        }}")?;
@@ -1169,6 +1336,13 @@ impl<'d> Model<'d> {
                 out,
                 "            Self::{}(record) => {}::Serialize::serialize(record, serializer),",
                 rust, SERDE
+            )?;
+        }
+        if let Some(names) = &open {
+            writeln!(
+                out,
+                "            Self::{}(record) => {}::Serialize::serialize(&record.{}, serializer),",
+                names.variant, SERDE, names.json
             )?;
         }
         writeln!(out, "        }}")?;
@@ -1194,16 +1368,147 @@ impl<'d> Model<'d> {
             writeln!(out, "            {}(__{}Untyped),", rust, rust)?;
         }
         writeln!(out, "        }}")?;
+        let tagged_source = match &open {
+            None => "deserializer",
+            Some(names) => {
+                // An interface allowing unknown variants reads the record as JSON first, to see whether the schema defines its type: a
+                // known type is read as a closed interface reads it, and any other as the unknown type.
+                writeln!(
+                    out,
+                    "        let __json = <{}::Value as {}::Deserialize>::deserialize(deserializer)?;",
+                    JSON, SERDE
+                )?;
+                writeln!(
+                    out,
+                    "        let __typename = match __json.get(\"{}\") {{",
+                    TYPENAME_FIELD
+                )?;
+                writeln!(
+                    out,
+                    "            Some({}::Value::String(typename)) => typename.clone(),",
+                    JSON
+                )?;
+                writeln!(
+                    out,
+                    "            _ => return Err(<D::Error as {}::de::Error>::missing_field(\"{}\")),",
+                    SERDE, TYPENAME_FIELD
+                )?;
+                writeln!(out, "        }};")?;
+                writeln!(out, "        if !Self::TYPENAMES.contains(&__typename.as_str()) {{")?;
+                writeln!(out, "            #[derive({}::Deserialize)]", SERDE)?;
+                writeln!(out, "            #[serde(crate = \"{}\")]", SERDE)?;
+                writeln!(out, "            struct Fields {{")?;
+                let mut fields = String::new();
+                self.write_fields(&mut fields, &interface.fields, "", false, true)?;
+                for line in fields.lines() {
+                    writeln!(out, "        {}", line)?;
+                }
+                writeln!(out, "            }}")?;
+                writeln!(
+                    out,
+                    "            let fields = <Fields as {}::Deserialize>::deserialize(&__json)",
+                    SERDE
+                )?;
+                writeln!(
+                    out,
+                    "                .map_err(<D::Error as {}::de::Error>::custom)?;",
+                    SERDE
+                )?;
+                writeln!(
+                    out,
+                    "            return Ok(Self::{}({} {{",
+                    names.variant, names.variant
+                )?;
+                writeln!(out, "                {}: __typename,", names.typename)?;
+                for field in &interface.fields {
+                    let rust_field = field_name(&field.name);
+                    writeln!(out, "                {}: fields.{},", rust_field, rust_field)?;
+                }
+                writeln!(out, "                {}: __json,", names.json)?;
+                writeln!(out, "            }}));")?;
+                writeln!(out, "        }}")?;
+                "__json"
+            }
+        };
+        let map_error = if unknown.is_some() {
+            format!(".map_err(<D::Error as {}::de::Error>::custom)?", SERDE)
+        } else {
+            "?".to_string()
+        };
         writeln!(
             out,
-            "        Ok(match <Tagged as {}::Deserialize>::deserialize(deserializer)? {{",
-            SERDE
+            "        Ok(match <Tagged as {}::Deserialize>::deserialize({}){} {{",
+            SERDE, tagged_source, map_error
         )?;
         for (rust, _) in &implementors {
             writeln!(out, "            Tagged::{}(record) => Self::{}(record.0),", rust, rust)?;
         }
         writeln!(out, "        }})")?;
         writeln!(out, "    }}")?;
+        writeln!(out, "}}\n")?;
+        Ok(())
+    }
+
+    /// Writes the type for an interface's records of unknown types, named by its `@bruce_allow_unknown_variants`: the
+    /// record's typename, the interface's fields, read from it, and the record's whole JSON, which is what is written
+    /// back, each field named as the directive says.
+    fn generate_unknown(
+        &self,
+        out: &mut String,
+        interface: &InterfaceType<'_, String>,
+        names: &OpenNames<'_>,
+    ) -> std::fmt::Result {
+        const JSON: &str = "bruce_graphql::serde_json";
+        let name = to_pascal_case(&interface.name);
+        writeln!(
+            out,
+            "/// A [`{}`] whose `{}` the schema does not define, such as another publisher's type: its typename, the",
+            name, TYPENAME_FIELD
+        )?;
+        writeln!(
+            out,
+            "/// interface's fields, read from it, and its JSON, every field kept and written back, perhaps in another order."
+        )?;
+        writeln!(out, "#[derive(Clone, Debug, PartialEq)]")?;
+        writeln!(out, "pub struct {} {{", names.variant)?;
+        writeln!(
+            out,
+            "    /// The record's `{}`, which the schema does not define.",
+            TYPENAME_FIELD
+        )?;
+        writeln!(out, "    {}: String,", names.typename)?;
+        self.write_fields(out, &interface.fields, "", true, false)?;
+        writeln!(out, "    /// The record as it was read, every field included.")?;
+        writeln!(out, "    {}: {}::Value,", names.json, JSON)?;
+        writeln!(out, "}}\n")?;
+
+        writeln!(out, "impl {} {{", names.variant)?;
+        writeln!(
+            out,
+            "    /// The record's `{}`, the name of its type, which the schema does not define.",
+            TYPENAME_FIELD
+        )?;
+        writeln!(out, "    pub fn {}(&self) -> &str {{", names.typename)?;
+        writeln!(out, "        &self.{}", names.typename)?;
+        writeln!(out, "    }}\n")?;
+        writeln!(out, "    /// The record as it was read, every field included.")?;
+        writeln!(out, "    pub fn {}(&self) -> &{}::Value {{", names.json, JSON)?;
+        writeln!(out, "        &self.{}", names.json)?;
+        writeln!(out, "    }}")?;
+        for field in &interface.fields {
+            let default_doc = format!("The `{}` field.", field.name);
+            writeln!(out)?;
+            write_doc(
+                out,
+                "    ",
+                field.description.as_deref().unwrap_or(&default_doc),
+                deprecation(&field.directives),
+            )?;
+            let (getter, returns, borrow) = self.getter(field, "self");
+            writeln!(out, "    pub fn {}(&self) -> {} {{", getter, returns)?;
+            writeln!(out, "        {}", borrow)?;
+            writeln!(out, "    }}")?;
+        }
         writeln!(out, "}}\n")?;
         Ok(())
     }
@@ -2469,6 +2774,26 @@ fn link_key<'f>(field: &'f Field<'_, String>) -> Option<&'f str> {
     }
 }
 
+/// The names an interface's `@bruce_allow_unknown_variants` gives, if it has the directive with its three string
+/// arguments, in any order, and no others.
+fn open_names<'i>(interface: &'i InterfaceType<'_, String>) -> Option<OpenNames<'i>> {
+    let directive = interface.directives.iter().find(|d| d.name == OPEN_DIRECTIVE)?;
+    if directive.arguments.len() != OPEN_ARGUMENTS.len() {
+        return None;
+    }
+    let argument = |wanted: &str| {
+        directive.arguments.iter().find_map(|(name, value)| match value {
+            Value::String(text) if name == wanted => Some(text.as_str()),
+            _ => None,
+        })
+    };
+    Some(OpenNames {
+        variant: argument(OPEN_ARGUMENTS[0])?,
+        typename: argument(OPEN_ARGUMENTS[1])?,
+        json: argument(OPEN_ARGUMENTS[2])?,
+    })
+}
+
 /// Whether a field is one of its type's keys, marked `@bruce_key`.
 fn is_key(field: &Field<'_, String>) -> bool {
     field.directives.iter().any(|d| d.name == KEY_DIRECTIVE)
@@ -2619,6 +2944,82 @@ mod tests {
         assert!(all.contains("scalar Money has no Rust type"), "{all}");
         assert!(all.contains("A.b has the unknown type Missing"), "{all}");
         assert!(all.contains("A.c takes arguments"), "{all}");
+    }
+
+    #[test]
+    fn unknown_variants_are_named_by_the_developer_and_cannot_be_stored() {
+        let errors = generate(
+            r#"
+            interface NoNames @bruce_allow_unknown_variants(variant: "OtherNoNames") { a: Int }
+            type A implements NoNames { a: Int }
+            interface BadNames @bruce_allow_unknown_variants(variant: "not a name", typename: "Kind", json: "type") {
+              b: Int
+            }
+            type B implements BadNames { b: Int }
+            interface Clash @bruce_allow_unknown_variants(variant: "B", typename: "c", json: "same") { c: Int }
+            type C implements Clash { c: Int }
+            interface Same @bruce_allow_unknown_variants(variant: "OtherSame", typename: "raw", json: "raw") { d: Int }
+            type D implements Same { d: Int }
+            interface Keyed @bruce_allow_unknown_variants(variant: "OtherKeyed", typename: "kind", json: "raw") {
+              id: Int! @bruce_key
+            }
+            type E implements Keyed { id: Int! @bruce_key }
+            "#,
+        )
+        .unwrap_err();
+        let all = errors.join("\n");
+        assert!(
+            all.contains("@bruce_allow_unknown_variants takes three arguments, variant, typename, json"),
+            "{all}"
+        );
+        assert!(
+            all.contains("BadNames's variant \"not a name\" is not a Rust type name"),
+            "{all}"
+        );
+        assert!(
+            all.contains("BadNames's typename \"Kind\" is not a Rust field name"),
+            "{all}"
+        );
+        assert!(
+            all.contains("BadNames's json \"type\" is not a Rust field name"),
+            "{all}"
+        );
+        assert!(
+            all.contains("Clash's variant B is a name the schema already uses"),
+            "{all}"
+        );
+        assert!(
+            all.contains("Clash's typename c is the name of one of its fields"),
+            "{all}"
+        );
+        assert!(
+            all.contains("Same's typename and json are both raw, which must differ"),
+            "{all}"
+        );
+        assert!(all.contains("Keyed allows unknown variants and can be stored"), "{all}");
+    }
+
+    #[test]
+    fn unknown_variants_have_the_type_and_fields_the_developer_names() {
+        let code = generate(
+            r#"
+            interface Named @bruce_allow_unknown_variants(variant: "OtherNamed", typename: "kind", json: "raw") {
+              name: String!
+              json: Int
+            }
+            type Person implements Named { name: String!, json: Int, age: Int }
+            "#,
+        )
+        .unwrap();
+        assert!(code.contains("pub struct OtherNamed {"), "{code}");
+        assert!(code.contains("    OtherNamed(OtherNamed),"), "{code}");
+        assert!(code.contains("    pub fn kind(&self) -> &str {"), "{code}");
+        assert!(
+            code.contains("    pub fn raw(&self) -> &bruce_graphql::serde_json::Value {"),
+            "{code}"
+        );
+        assert!(code.contains("pub fn typename(&self) -> &str {"), "{code}");
+        assert!(!code.contains("    typename: String,"), "{code}");
     }
 
     #[test]

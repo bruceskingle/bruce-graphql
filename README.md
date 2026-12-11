@@ -206,6 +206,19 @@ those bytes, never over a record written again; bruce-db's records are shaped so
 A nullable field which is absent is left out of the JSON, so that adding one to a schema changes nothing in the records
 written before.
 
+## Names
+
+Every name in the generated code is the developer's, written in the schema or in the build script: a type, field, enum
+value or interface is named by the schema, and anything the schema does not already name, such as the type which holds
+an interface's records of unknown types and its fields, is named by arguments of the directive which asks for it, e.g.
+`@bruce_allow_unknown_variants(variant: "UnknownBinding", typename: "type_name", json: "source")`. The generator converts a name's case for Rust, and never
+makes one up. A new feature which needs a new name takes it as a directive argument or a builder parameter; a clash
+with another name in the schema is a build error, not a renaming.
+
+Some names made before this rule are still derived, and are to be reviewed: the builder `FooBuilder` and the stored
+`StoredFoo` of a type `Foo`, an interface's `TYPENAMES`, and an enum of literals' constants and methods, such as
+`OWNERS_ABSOLUTE_ID` and `bruce_id()`, made from its directive's name.
+
 ## Enums of literals
 
 An enum's values can be literals of a type from outside bruce-graphql, such as Bruce IDs, given by a directive on each
@@ -279,6 +292,44 @@ The interface becomes an enum, `Record`, with a variant for each type which impl
 when it is read. It has a method for each of the interface's fields, e.g. `record.object_id()`, `typename()`,
 `TYPENAMES`, `From` each type, and `TryFrom` back, which gives the record back if it is of another type. A field may
 hold an interface, as long as the interface cannot contain the type which holds it.
+
+### Unknown variants
+
+An interface refuses a record whose `__typename` the schema does not define. An interface which others may implement in
+schemas of their own, such as a Binding of a Policy anyone may publish, can allow unknown variants instead, naming the
+type which holds such a record and its fields for the record's typename and its JSON:
+
+```graphql
+directive @bruce_allow_unknown_variants(variant: String!, typename: String!, json: String!) on INTERFACE
+
+interface Binding @bruce_allow_unknown_variants(variant: "UnknownBinding", typename: "type_name", json: "source") {
+  id: BruceId!
+  policy: BruceId!
+  critical: Boolean!
+}
+```
+
+The enum `Binding` then has one more variant, `UnknownBinding(UnknownBinding)`, which holds the record's typename,
+read through `type_name()`, the interface's fields, read and checked as for any type, and, through `source()`, the
+record's JSON, every field included, which is what is written back, so that nothing of another publisher's record is
+lost. Its content is kept, not its text: the fields may come back in another order, as they do from serde_json, so a
+text which must stay exact, one which is signed or hashed, is kept as a string, as for any record. A record of an
+unknown type which lacks one of the interface's required fields is refused, as any record lacking a required field is.
+The interface's methods work on it as on the others, so code can act on what every Binding says without knowing its
+type:
+
+```rust
+match &binding {
+    Binding::DiscretionBinding(b) => allowed = b.deciders().contains(&actor),
+    Binding::UnknownBinding(b) if b.critical() => bail!("a critical Binding of an unknown Policy, {}", b.type_name()),
+    Binding::UnknownBinding(_) => {} // a label to this program
+}
+```
+
+The variant is a Rust type name the schema does not already use; the two fields are Rust field names, different from
+each other and from the interface's fields. Such an interface cannot be stored, since a record of an unknown type has
+no keys the store knows. Its enum's `typename()` gives a `&str` borrowed from the record, where an interface which
+refuses unknown types gives a `&'static str`.
 
 ## Links
 

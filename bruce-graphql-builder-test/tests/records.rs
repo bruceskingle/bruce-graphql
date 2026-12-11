@@ -8,8 +8,8 @@ use bruce_graphql::record::{EnumValue, RecordEnum};
 use bruce_graphql::store::{block_on, CachedStore, Key, MemoryStore, StoreError};
 use bruce_graphql::types::{Int64, Timestamp};
 use data::records::{
-    Address, Colour, Policy, Principal, PrincipalBuilder, PrincipalRecord, Reading, ReadingRecord, Record,
-    StoredPrincipal, StoredRecord,
+    Address, Binding, Colour, DiscretionBinding, Policy, Principal, PrincipalBuilder, PrincipalRecord, Reading,
+    ReadingRecord, Record, StoredPrincipal, StoredRecord, UnknownBinding,
 };
 use std::sync::Arc;
 
@@ -421,4 +421,55 @@ mod one_builder {
         assert_eq!(serde_json::to_string(&note).unwrap(), r#"{"title":"Hello","words":1}"#);
         let _query = combined::note::note::Query::new();
     }
+}
+
+/// A Binding of the Discretion Policy, which the schema defines.
+const DISCRETION: &str = r#"{"__typename":"DiscretionBinding","id":"00000000000000000100001000A","policy":"000000000000000001000001000","critical":true,"deciders":["000000000000000001000000001"],"decision":"allocation"}"#;
+
+/// A Binding of another publisher's Policy, whose type the schema does not define, with a field of its own.
+const ACME: &str = r#"{"__typename":"AcmeExportBinding","id":"Z-J70-000-0B1","policy":"Z-J70-000-0B0","critical":false,"changeRequires":"Z-J70-000-0B2","exportTo":["https://example.com"]}"#;
+
+#[test]
+fn an_interface_allowing_unknown_variants_reads_a_type_it_defines_as_that_type() {
+    let binding: Binding = serde_json::from_str(DISCRETION).unwrap();
+    assert_eq!(binding.typename(), "DiscretionBinding");
+    let Binding::DiscretionBinding(discretion) = &binding else {
+        panic!("{binding:?} is not a DiscretionBinding");
+    };
+    assert_eq!(discretion.deciders(), [BruceId::parse_str("1-000-000-001").unwrap()]);
+    assert!(binding.critical());
+    assert_eq!(serde_json::to_string(&binding).unwrap(), DISCRETION);
+}
+
+#[test]
+fn an_interface_reads_a_type_it_does_not_define_as_its_unknown_variant_and_keeps_it_whole() {
+    let binding: Binding = serde_json::from_str(ACME).unwrap();
+    assert_eq!(binding.typename(), "AcmeExportBinding");
+    assert!(!binding.critical());
+    assert_eq!(binding.policy(), &BruceId::parse_str("Z-J70-000-0B0").unwrap());
+    assert_eq!(
+        binding.change_requires(),
+        Some(&BruceId::parse_str("Z-J70-000-0B2").unwrap())
+    );
+    let unknown = UnknownBinding::try_from(binding.clone()).unwrap();
+    // The fields are named as the schema's directive says.
+    assert_eq!(unknown.type_name(), "AcmeExportBinding");
+    assert_eq!(unknown.source()["exportTo"][0], "https://example.com");
+    assert!(DiscretionBinding::try_from(binding.clone()).is_err());
+    // Written back as it was read, its own field included.
+    let written: serde_json::Value = serde_json::from_str(&serde_json::to_string(&binding).unwrap()).unwrap();
+    assert_eq!(written, serde_json::from_str::<serde_json::Value>(ACME).unwrap());
+}
+
+#[test]
+fn an_unknown_variant_still_needs_a_typename_and_the_interface_s_fields() {
+    let untyped = ACME.replace(r#""__typename":"AcmeExportBinding","#, "");
+    let error = serde_json::from_str::<Binding>(&untyped).unwrap_err();
+    assert!(error.to_string().contains("missing field `__typename`"), "{error:#}");
+    let without_critical = ACME.replace(r#""critical":false,"#, "");
+    let error = serde_json::from_str::<Binding>(&without_critical).unwrap_err();
+    assert!(error.to_string().contains("missing field `critical`"), "{error:#}");
+    // A type the schema defines is checked as that type, and is not taken as unknown when it is wrong.
+    let without_deciders = DISCRETION.replace(r#""deciders":["000000000000000001000000001"],"#, "");
+    assert!(serde_json::from_str::<Binding>(&without_deciders).is_err());
 }
