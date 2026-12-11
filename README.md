@@ -164,6 +164,257 @@ The builder recognises these directives in query files. Any other directive is r
 
 A response which has null in a field treated as required fails to deserialize, and the request returns an error.
 
+# Records
+
+The builder can also generate a Rust type for every type in a schema, with no queries, for JSON documents an
+application stores, signs and exchanges, such as bruce-db's records. `with_records` names the module they are generated
+in, within the builder's module, as `with_query` names a query's:
+
+```rust
+// build.rs
+bruce_graphql_builder::builder("data")
+    .with_schema("graphql/data/schema.graphql")
+    .with_records("records")      // the types, as data::records::PrincipalRecord
+    .build()?;
+```
+
+Queries may be added to the same builder, and are generated as before. The records are generated separately, so
+neither changes the other's output. A schema used only for records is checked by the records generator alone: it holds
+`type`, `interface`, `enum` and `scalar` definitions, with no unions, input types, `schema` block or fields with
+arguments.
+
+Each `type` becomes a struct, and each scalar the Rust type given with `with_type`. Each `enum` becomes a Rust enum with
+`ALL`, `name()`, and `VALUES`, an array of `bruce_graphql::record::EnumValue`s holding each value with its name,
+description and `serialized`, the exact text it is written as in JSON, in the schema's order. Through the `RecordEnum`
+trait, code such as a user interface can offer any enum's values without knowing which enum it is. Three scalars need no
+`with_type`:
+
+| Scalar      | Rust type                          | In JSON                                                                                       |
+| ----------- | ---------------------------------- | --------------------------------------------------------------------------------------------- |
+| `Int64`     | `bruce_graphql::types::Int64`      | A decimal string, e.g. `"-12"`, so that every value survives JavaScript and RFC 8785.         |
+| `UInt64`    | `bruce_graphql::types::UInt64`     | A decimal string.                                                                             |
+| `Timestamp` | `bruce_graphql::types::Timestamp`  | RFC 3339 in UTC with nine fraction digits; outside the years 0000 to 9999, decimal seconds.   |
+
+Any other scalar is mapped with `with_type`, e.g. `.with_type("BruceId", "bruce_graphql::bruce_id::BruceId")`.
+
+A record is read with `serde_json::from_str` and written with `serde_json::to_string`; its strings are `String`s, and
+it has no lifetimes, so it can be cached, shared between threads and kept as long as it is needed. A record written out
+again can differ from the text it was read from, in its white space, its field order and by leaving out fields the
+schema does not know, so a text which is signed or hashed is carried as a string value of its envelope and checked over
+those bytes, never over a record written again; bruce-db's records are shaped so (its records.md Section 3.1).
+
+A nullable field which is absent is left out of the JSON, so that adding one to a schema changes nothing in the records
+written before.
+
+## Names
+
+Every name in the generated code is the developer's, written in the schema or in the build script: a type, field, enum
+value or interface is named by the schema, and anything the schema does not already name, such as the type which holds
+an interface's records of unknown types and its fields, is named by arguments of the directive which asks for it, e.g.
+`@bruce_allow_unknown_variants(variant: "UnknownBinding", typename: "type_name", json: "source")`. The generator converts a name's case for Rust, and never
+makes one up. A new feature which needs a new name takes it as a directive argument or a builder parameter; a clash
+with another name in the schema is a build error, not a renaming.
+
+Some names made before this rule are still derived, and are to be reviewed: the builder `FooBuilder` and the stored
+`StoredFoo` of a type `Foo`, an interface's `TYPENAMES`, and an enum of literals' constants and methods, such as
+`OWNERS_ABSOLUTE_ID` and `bruce_id()`, made from its directive's name.
+
+## Enums of literals
+
+An enum's values can be literals of a type from outside bruce-graphql, such as Bruce IDs, given by a directive on each
+value, which the build script registers with `with_literal`:
+
+```graphql
+directive @bruce_id(id: String!) on ENUM_VALUE
+
+enum Policy {
+  "Owners have absolute control."
+  OWNERS_ABSOLUTE @bruce_id(id: "Z-000-000-001")
+  "Members may not read across a Chinese Wall."
+  CHINESE_WALL @bruce_id(id: "Z-000-000-002")
+}
+```
+
+```rust
+// build.rs
+bruce_graphql_builder::builder("data")
+    .with_schema("graphql/data/schema.graphql")
+    .with_type("BruceId", "bruce_id::BruceId")
+    .with_literal("bruce_id", "id", "bruce_id::BruceId", bruce_id::canonical_literal)
+    .with_records("records")
+    .build()?;
+```
+
+The last argument is a function, `fn(&str) -> Result<String, String>`, which the builder calls with each literal as the
+schema spells it. It gives the exact text the literal is written as in JSON, here a Bruce ID's Canonical form, or why it
+is invalid, which is reported against the schema; the build script takes the type's crate as a build dependency for it.
+The type itself needs a `const fn from_literal(&str) -> Self`, called with that text, and `Deserialize`, `PartialEq` and
+`Display`.
+
+The enum is written in JSON as the chosen value's literal, and read from any form the type reads. Its names come from
+the directive: constants `Policy::OWNERS_ABSOLUTE_ID`, a method `bruce_id()` from a value to its literal, and
+`from_bruce_id()` back. Either every value of an enum has the directive or none does, and an enum's values are all of
+one kind.
+
+## Interfaces
+
+Stored records usually share some fields, such as their IDs and author, around a payload which differs. An interface
+declares those fields, and each type which implements it lists them again, as GraphQL requires, so that every type reads
+on its own and every GraphQL tool accepts the schema:
+
+```graphql
+interface Record {
+  objectId: BruceId!
+  versionId: BruceId!
+  author: BruceId
+}
+
+type PrincipalRecord implements Record {
+  objectId: BruceId!
+  versionId: BruceId!
+  author: BruceId
+  payload: Principal!
+}
+```
+
+The builder checks that each type has every field of its interface, with exactly the same type; a type may add fields
+of its own, and implements at most one interface.
+
+Each implementing type is an ordinary struct. In JSON its `__typename` comes first, written from a constant rather than
+stored in the struct, and is checked when it is read, before the other fields, so that reading a `ReadingRecord` from a
+`PrincipalRecord`'s JSON is refused as the wrong type:
+
+```json
+{"__typename":"PrincipalRecord","objectId":"...","versionId":"...","payload":{"name":"Ada", ...}}
+```
+
+The interface becomes an enum, `Record`, with a variant for each type which implements it, chosen by `__typename`
+when it is read. It has a method for each of the interface's fields, e.g. `record.object_id()`, `typename()`,
+`TYPENAMES`, `From` each type, and `TryFrom` back, which gives the record back if it is of another type. A field may
+hold an interface, as long as the interface cannot contain the type which holds it.
+
+### Unknown variants
+
+An interface refuses a record whose `__typename` the schema does not define. An interface which others may implement in
+schemas of their own, such as a Binding of a Policy anyone may publish, can allow unknown variants instead, naming the
+type which holds such a record and its fields for the record's typename and its JSON:
+
+```graphql
+directive @bruce_allow_unknown_variants(variant: String!, typename: String!, json: String!) on INTERFACE
+
+interface Binding @bruce_allow_unknown_variants(variant: "UnknownBinding", typename: "type_name", json: "source") {
+  id: BruceId!
+  policy: BruceId!
+  critical: Boolean!
+}
+```
+
+The enum `Binding` then has one more variant, `UnknownBinding(UnknownBinding)`, which holds the record's typename,
+read through `type_name()`, the interface's fields, read and checked as for any type, and, through `source()`, the
+record's JSON, every field included, which is what is written back, so that nothing of another publisher's record is
+lost. Its content is kept, not its text: the fields may come back in another order, as they do from serde_json, so a
+text which must stay exact, one which is signed or hashed, is kept as a string, as for any record. A record of an
+unknown type which lacks one of the interface's required fields is refused, as any record lacking a required field is.
+The interface's methods work on it as on the others, so code can act on what every Binding says without knowing its
+type:
+
+```rust
+match &binding {
+    Binding::DiscretionBinding(b) => allowed = b.deciders().contains(&actor),
+    Binding::UnknownBinding(b) if b.critical() => bail!("a critical Binding of an unknown Policy, {}", b.type_name()),
+    Binding::UnknownBinding(_) => {} // a label to this program
+}
+```
+
+The variant is a Rust type name the schema does not already use; the two fields are Rust field names, different from
+each other and from the interface's fields. Such an interface cannot be stored, since a record of an unknown type has
+no keys the store knows. Its enum's `typename()` gives a `&str` borrowed from the record, where an interface which
+refuses unknown types gives a `&'static str`.
+
+## Links
+
+A record which refers to another without holding it links to it, by the value of one of its keys. A key is a field
+marked `@bruce_key`, which a store finds the record by:
+
+```graphql
+directive @bruce_key on FIELD_DEFINITION
+directive @bruce_link(key: String!) on FIELD_DEFINITION
+
+interface Record {
+  objectId: BruceId! @bruce_key
+}
+
+type Principal {
+  name: String!
+  sponsor: PrincipalRecord @bruce_link(key: "objectId")
+  delegates: [PrincipalRecord!] @bruce_link(key: "objectId")
+}
+```
+
+A link field holds its key: `sponsor` is an `Option<BruceId>`, the type of `PrincipalRecord.objectId`, written in
+JSON as the ID, and read with `principal.sponsor_key()`. The builder sets it from the record it links to,
+`with_sponsor(&record)`, or from the key, `with_sponsor_key(id)`; a list adds `add_delegates(&record)`. A link may be to
+an interface, by a key the interface declares, and is then set from any record which implements it.
+
+Records held within each other cannot form a loop, but links can: a `Node` may link to its parent `Node`. A key holds a
+non-null scalar, string or enum, and is not itself a link; a link names a key of the type, or interface, it links to. A
+type which implements an interface marks the interface's keys as the interface does, and links as it does.
+
+## Builders
+
+A record is immutable: its fields are private, read through methods of the same names, e.g. `record.payload().name()`,
+and it is made by reading it or with its builder, following
+[The Builder Pattern](https://github.com/bruceskingle/bruce-method/blob/main/docs/rust/codingStandards/builder.md):
+
+```rust
+let record = PrincipalRecord::builder()
+    .with_object_id(id)
+    .with_version_id(version)
+    .with_payload(Principal::builder().with_name("Ada").with_created(now))
+    .build()?;
+```
+
+`with_` methods take the builder and give it back; `set_`, `add_` (for an item of a list) and `clear_` (for a nullable
+field) change it in place. A record type held within another, a part, is held by the builder as its own builder, which
+`build` builds; `with_payload` takes either a built `Principal` or a `PrincipalBuilder`, and `payload()` gives the
+builder in place. `build` reports every required field not given, with its path, e.g. `a PrincipalRecord needs
+versionId, payload.created`. A required list not given is empty.
+
+`record.to_builder()` copies a record into a builder, e.g. to make its next version; `into_builder()` does the same,
+consuming it:
+
+```rust
+let mut builder = stored.to_builder();
+builder.set_version_id(next_version);
+builder.payload().set_name("Ada Lovelace").add_aliases("Countess");
+let next = builder.build()?;
+```
+
+## Stores
+
+A type with a key can be stored, under each of its keys; those of a type which implements an interface are unique within
+the interface, so that a link to the interface finds any of its types. `bruce_graphql::store` has:
+
+- `Store`, a trait which keeps records' text, found by their keys, with methods returning boxed `Send` futures so that
+  it needs no particular async runtime; bruce-db implements it, and `MemoryStore` keeps records in memory, for tests;
+- `CachedStore`, a cache of weak references in front of a store, which generated code reads and writes through;
+- `block_on`, to run a store's future on a thread with no async runtime.
+
+`record.store(&store).await?` writes a record and gives it back stored, an `Arc<StoredPrincipalRecord>`, which
+dereferences to the record. A stored record's methods named after its links follow them, from the cache while anything
+holds the record linked to, or read from the store; its parts are given stored too, to follow their links:
+
+```rust
+let stored = record.store(&store).await?;
+let sponsor = stored.payload().sponsor().await?;          // Option<Arc<StoredPrincipalRecord>>
+let cached = stored.payload().sponsor_cached();           // only if the cache has it
+let delegates = stored.payload().delegates().await?;      // in the list's order
+```
+
+A link to an interface gives an enum of the stored types, e.g. `StoredRecord::PrincipalRecord(stored)`. The cache never
+keeps a record alive; storing a new version replaces the old one under its keys, while those holding the old one keep
+it. Reading a record checks its type, by its `__typename`.
+
 # License
 
 Licensed under either of

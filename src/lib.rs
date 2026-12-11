@@ -12,7 +12,19 @@ pub use traits::{
     TokenManager,
 };
 
+/// Bruce IDs, from the bruce-id crate, re-exported so that generated record types and the applications using them
+/// name `bruce_graphql::bruce_id::BruceId` and need no dependency of their own.
+pub use bruce_id;
+pub mod record;
 pub mod redact;
+pub mod store;
+
+/// serde, for the code which `bruce_graphql_builder::records` generates, so that an application using records needs
+/// no serde dependency of its own.
+pub use serde;
+/// serde_json, for the same reason as serde.
+pub use serde_json;
+
 mod request_manager;
 pub use request_manager::RequestManager;
 mod authenticated_request_manager;

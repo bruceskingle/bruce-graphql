@@ -1,0 +1,127 @@
+"""
+Gives an enum value its Bruce ID: the enum is then written in JSON as the chosen value's ID, in the Canonical form.
+"""
+directive @bruce_id(id: String!) on ENUM_VALUE
+
+"""
+Makes a field a link to another record, holding the value of the named field of the record it links to, its key.
+"""
+directive @bruce_link(key: String!) on FIELD_DEFINITION
+
+"""
+Makes a field one of its record type's keys, which a store finds the record by, and links name.
+"""
+directive @bruce_key on FIELD_DEFINITION
+
+"""
+Lets an interface hold a record of a type the schema does not define, read as the type `variant` names, with its
+typename and its JSON in the fields `typename` and `json` name.
+"""
+directive @bruce_allow_unknown_variants(variant: String!, typename: String!, json: String!) on INTERFACE
+
+scalar BruceId
+scalar Int64
+scalar UInt64
+scalar Timestamp
+
+"""
+A Policy a Domain may adopt, chosen from a fixed list, each identified by a Bruce ID in the Test Block.
+"""
+enum Policy {
+  "Owners have absolute control."
+  OWNERS_ABSOLUTE @bruce_id(id: "Z-000-000-001")
+  "Members may not read across a Chinese Wall."
+  CHINESE_WALL @bruce_id(id: "Z-000-000-002")
+}
+
+enum Colour {
+  RED
+  GREEN
+}
+
+"""
+An example record, using every kind of field the record builder generates.
+"""
+type Principal {
+  id: BruceId!
+  name: String!
+  "Optional: left out of the JSON when absent."
+  nickname: String
+  created: Timestamp!
+  balance: Int64!
+  count: UInt64
+  policies: [Policy!]!
+  colour: Colour
+  type: String!
+  aliases: [String!]
+  address: Address
+  "Who sponsored this Principal: a link, holding the sponsor's objectId."
+  sponsor: PrincipalRecord @bruce_link(key: "objectId")
+  "Those who may act for this Principal."
+  delegates: [PrincipalRecord!] @bruce_link(key: "objectId")
+}
+
+type Address {
+  lines: [String!]!
+  postcode: String
+}
+
+"""
+A record with no strings.
+"""
+type Reading {
+  at: Timestamp!
+  watts: Float!
+  "The record of whatever took the reading, of any type."
+  recordedBy: Record @bruce_link(key: "objectId")
+}
+
+"""
+The fields every stored record carries, around its payload.
+"""
+interface Record {
+  "The object the record is a version of."
+  objectId: BruceId! @bruce_key
+  "This version."
+  versionId: BruceId!
+  "Who wrote this version, when known."
+  author: BruceId
+}
+
+"A Principal, stored."
+type PrincipalRecord implements Record {
+  objectId: BruceId! @bruce_key
+  versionId: BruceId!
+  author: BruceId
+  payload: Principal!
+}
+
+"A Reading, stored."
+type ReadingRecord implements Record {
+  objectId: BruceId! @bruce_key
+  versionId: BruceId!
+  author: BruceId
+  payload: Reading!
+}
+
+"""
+A Domain's use of a Policy. Anyone may publish a Policy, with a Binding type of their own, so the interface allows
+unknown variants.
+"""
+interface Binding @bruce_allow_unknown_variants(variant: "UnknownBinding", typename: "type_name", json: "source") {
+  id: BruceId!
+  policy: BruceId!
+  "A Node which does not know the Policy must refuse to serve the Domain."
+  critical: Boolean!
+  changeRequires: BruceId
+}
+
+"The Discretion Policy's Binding: a decision is made because one of the deciders said so."
+type DiscretionBinding implements Binding {
+  id: BruceId!
+  policy: BruceId!
+  critical: Boolean!
+  changeRequires: BruceId
+  deciders: [BruceId!]!
+  decision: String!
+}

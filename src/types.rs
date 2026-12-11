@@ -46,6 +46,12 @@ pub use int::Int;
 pub mod float;
 pub use float::Float;
 
+pub mod int64;
+pub use int64::{Int64, Int64Error, UInt64};
+
+pub mod timestamp;
+pub use timestamp::{Timestamp, TimestampError};
+
 mod page_info;
 pub use page_info::*;
 

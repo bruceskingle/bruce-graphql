@@ -1,6 +1,6 @@
 [package]
 name = "bruce-graphql-builder-test"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 # Tests and examples of the builder, not published.
@@ -10,6 +10,7 @@ publish = false
 
 [build-dependencies]
 bruce-graphql-builder = { path = "../bruce-graphql-builder" }
+bruce-graphql = { path = ".." }
 
 [dependencies]
 serde = { version = "1.0", features = ["derive"]}
